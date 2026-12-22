@@ -23,7 +23,7 @@ use {
     tokio::process::Command,
     wheel::{
         fs,
-        traits::AsyncCommandOutputExt as _,
+        process::AsyncCommandOutputExt as _,
     },
 };
 
@@ -96,7 +96,7 @@ enum MapColor {
 impl MapColor {
     fn from_dye(s: &str) -> Result<Self, Error> {
         Ok(match s {
-            //TODO generate from Java (net/minecraft/world/item/DyeColor.java)
+            //TODO generate from Java (net/minecraft/world/level/material/MapColor.java DYE_TO_DEFAULT_COLOR)
             "WHITE" => Self::Snow,
             "ORANGE" => Self::ColorOrange,
             "MAGENTA" => Self::ColorMagenta,
@@ -119,7 +119,7 @@ impl MapColor {
 
     fn from_terracotta(s: &str) -> Result<Self, Error> {
         Ok(match s {
-            //TODO generate from Java (net/minecraft/world/item/DyeColor.java)
+            //TODO generate from Java (net/minecraft/world/level/material/MapColor.java DYE_TO_TERRACOTTA_COLOR)
             "WHITE" => Self::TerracottaWhite,
             "ORANGE" => Self::TerracottaOrange,
             "MAGENTA" => Self::TerracottaMagenta,
@@ -319,6 +319,7 @@ impl BlockMapColor {
 enum MapColorResult {
     None,
     Normal(MapColor),
+    Dye,
     Terracotta,
     Shulker,
     Candle,
@@ -330,6 +331,7 @@ impl MapColorResult {
         match self {
             Self::None => BlockMapColorResult::None,
             Self::Normal(color) => BlockMapColorResult::Normal(BlockMapColor::Single(color)),
+            Self::Dye => BlockMapColorResult::Dye,
             Self::Terracotta => BlockMapColorResult::Terracotta,
             Self::Shulker => BlockMapColorResult::Shulker,
             Self::Candle => BlockMapColorResult::Candle,
@@ -372,7 +374,7 @@ fn parse_map_color(source: &[u8], defs: &HashMap<String, BlockMapColor>, color: 
                         }
                     }
                     kind => match receiver.utf8_text(source)? {
-                        "COPPER_BLOCK.weathering().pick(statex)" => return Ok(MapColorResult::Copper),
+                        "COPPER_BLOCK.weathering().pick(state)" => return Ok(MapColorResult::Copper),
                         text => {
                             eprintln!("{text}");
                             return Err(Error::NodeKind("defaultMapColor", kind.to_owned()))
@@ -382,12 +384,14 @@ fn parse_map_color(source: &[u8], defs: &HashMap<String, BlockMapColor>, color: 
             }
             "getMapColor" if color.child_by_field_name("object").ok_or(Error::MissingSyntaxNode)?.utf8_text(source)? == "color" => return Ok(MapColorResult::None),
             "getTerracottaColor" if color.child_by_field_name("object").ok_or(Error::MissingSyntaxNode)?.utf8_text(source)? == "color" => return Ok(MapColorResult::Terracotta),
+            "pick" if color.child_by_field_name("object").ok_or(Error::MissingSyntaxNode)?.utf8_text(source)? == "MapColor.DYE_TO_DEFAULT_COLOR" => return Ok(MapColorResult::Dye),
+            "pick" if color.child_by_field_name("object").ok_or(Error::MissingSyntaxNode)?.utf8_text(source)? == "MapColor.DYE_TO_TERRACOTTA_COLOR" => return Ok(MapColorResult::Terracotta),
             name => return Err(Error::NodeValue("parse_map_color method_invocation", name.to_owned())),
         },
         "lambda_expression" => return parse_map_color(source, defs, &color.child_by_field_name("body").ok_or(Error::MissingSyntaxNode)?),
         kind => match color.utf8_text(source)? {
-            "color == DyeColor.WHITE ? MapColor.WOOL : color.getMapColor()" => return Ok(MapColorResult::Candle),
-            "color == DyeColor.PURPLE ? MapColor.TERRACOTTA_PURPLE : color.getMapColor()" => return Ok(MapColorResult::Shulker),
+            "color == DyeColor.WHITE ? MapColor.WOOL : MapColor.DYE_TO_DEFAULT_COLOR.pick(color)" => return Ok(MapColorResult::Candle),
+            "color == DyeColor.PURPLE ? MapColor.TERRACOTTA_PURPLE : MapColor.DYE_TO_DEFAULT_COLOR.pick(color)" => return Ok(MapColorResult::Shulker),
             text => {
                 eprintln!("{text}");
                 return Err(Error::NodeKind("parse_map_color", kind.to_owned()))
@@ -400,6 +404,7 @@ fn parse_map_color(source: &[u8], defs: &HashMap<String, BlockMapColor>, color: 
 enum BlockMapColorResult {
     None,
     Normal(BlockMapColor),
+    Dye,
     Terracotta,
     Shulker,
     Candle,
@@ -411,9 +416,10 @@ impl BlockMapColorResult {
         Ok(match self {
             Self::None => BlockMapColor::Single(MapColor::None),
             Self::Normal(color) => color,
-            Self::Terracotta => return Err(Error::Terracotta(ctx)),
-            Self::Shulker => return Err(Error::Terracotta(ctx)),
-            Self::Candle => return Err(Error::Terracotta(ctx)),
+            Self::Dye => return Err(Error::Dye(ctx)),
+            Self::Terracotta => return Err(Error::Dye(ctx)),
+            Self::Shulker => return Err(Error::Dye(ctx)),
+            Self::Candle => return Err(Error::Dye(ctx)),
             Self::Copper => return Err(Error::Copper(ctx)),
         })
     }
@@ -433,13 +439,13 @@ fn map_color_from_settings(source: &[u8], defs: &HashMap<String, BlockMapColor>,
                     let args = settings.child_by_field_name("arguments").ok_or(Error::MissingSyntaxNode)?;
                     if let [block] = &*args.named_children(&mut args.walk()).collect_vec() {
                         let name = block.utf8_text(source)?;
-                        if name.ends_with(".weathering().pick(statex)") {
+                        if name.ends_with(".weathering().pick(state)") {
                             return Ok(BlockMapColorResult::Copper)
                         } else {
                             defs.get(name).ok_or_else(|| Error::Undefined("BlockBehaviour.Properties", name.to_owned()))?.clone()
                         }
                     } else {
-                        return Err(Error::ArgCount)
+                        return Err(Error::ArgCount("BlockBehaviour.Properties", args.named_children(&mut args.walk()).count()))
                     }
                 }
                 receiver => return Err(Error::NodeValue("copy receiver", receiver.to_owned())),
@@ -448,9 +454,13 @@ fn map_color_from_settings(source: &[u8], defs: &HashMap<String, BlockMapColor>,
                 let args = settings.child_by_field_name("arguments").ok_or(Error::MissingSyntaxNode)?;
                 if let [block, _] = &*args.named_children(&mut args.walk()).collect_vec() {
                     let name = block.utf8_text(source)?;
-                    defs.get(name).ok_or_else(|| Error::Undefined("wallVariant", name.to_owned()))?.clone()
+                    if name == "BANNER.pick(color)" {
+                        BlockMapColor::Single(MapColor::Wood)
+                    } else {
+                        defs.get(name).ok_or_else(|| Error::Undefined("wallVariant", name.to_owned()))?.clone()
+                    }
                 } else {
-                    return Err(Error::ArgCount)
+                    return Err(Error::ArgCount("wallVariant", args.named_children(&mut args.walk()).count()))
                 }
             }
             "buttonProperties" if settings.child_by_field_name("object").is_none() => return Ok(BlockMapColorResult::None),
@@ -459,7 +469,7 @@ fn map_color_from_settings(source: &[u8], defs: &HashMap<String, BlockMapColor>,
                 if let [color] = &*args.named_children(&mut args.walk()).collect_vec() {
                     return Ok(parse_map_color(source, defs, color)?.resolve())
                 } else {
-                    return Err(Error::ArgCount)
+                    return Err(Error::ArgCount("candleProperties", args.named_children(&mut args.walk()).count()))
                 }
             }
             "flowerPotProperties" if settings.child_by_field_name("object").is_none() => return Ok(BlockMapColorResult::None),
@@ -472,7 +482,7 @@ fn map_color_from_settings(source: &[u8], defs: &HashMap<String, BlockMapColor>,
                         side: parse_map_color(source, defs, side)?.resolve().resolve("pillar side")?.single()?,
                     }
                 } else {
-                    return Err(Error::ArgCount)
+                    return Err(Error::ArgCount("logProperties", args.named_children(&mut args.walk()).count()))
                 }
             }
             "pistonProperties" if settings.child_by_field_name("object").is_none() => BlockMapColor::Single(MapColor::Stone),
@@ -484,20 +494,21 @@ fn map_color_from_settings(source: &[u8], defs: &HashMap<String, BlockMapColor>,
                             dry: MapColor::None,
                             wet: MapColor::Water,
                         },
-                        "statex -> statex.getValue(CropBlock.AGE) >= 6 ? MapColor.COLOR_YELLOW : MapColor.PLANT" => BlockMapColor::Crops {
+                        "state -> state.getValue(CropBlock.AGE) >= 6 ? MapColor.COLOR_YELLOW : MapColor.PLANT" => BlockMapColor::Crops {
                             growing: MapColor::Plant,
                             grown: MapColor::ColorYellow,
                         },
-                        "statex -> statex.getValue(BedBlock.PART) == BedPart.FOOT ? color.getMapColor() : MapColor.WOOL" => BlockMapColor::Bed {
+                        "state -> state.getValue(BedBlock.PART) == BedPart.FOOT ? MapColor.DYE_TO_DEFAULT_COLOR.pick(color) : MapColor.WOOL" => BlockMapColor::Bed {
                             head: MapColor::Wool,
                             foot: MapColor::None,
                         },
                         _ => return Ok(parse_map_color(source, defs, color)?.resolve()),
                     }
                 } else {
-                    return Err(Error::ArgCount)
+                    return Err(Error::ArgCount("mapColor", args.named_children(&mut args.walk()).count()))
                 }
             }
+            "registerSlab" | "registerStair" if settings.child_by_field_name("object").is_none() => return Ok(BlockMapColorResult::Dye),
             method_name => if let Some(receiver) = settings.child_by_field_name("object") {
                 return map_color_from_settings(source, defs, &receiver)
             } else {
@@ -570,6 +581,7 @@ async fn get_block_colors() -> Result<HashMap<String, BlockMapColor>, Error> {
                                     => {}
                                 "field_declaration" => match node.child_by_field_name("type").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)? {
                                     | "BlockBehaviour.StatePredicate"
+                                    | "BlockBehaviour.StateArgumentPredicate<AABB>"
                                         => {}
                                     "Block" => {
                                         let decl = node.child_by_field_name("declarator").ok_or(Error::MissingSyntaxNode)?;
@@ -591,12 +603,12 @@ async fn get_block_colors() -> Result<HashMap<String, BlockMapColor>, Error> {
                                                         block_colors.insert(id, color.clone());
                                                         defs.insert(decl.child_by_field_name("name").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)?.to_owned(), color);
                                                     } else {
-                                                        return Err(Error::ArgCount)
+                                                        return Err(Error::ArgCount("register", args.named_children(&mut args.walk()).count()))
                                                     }
                                                 }
                                                 "registerLegacyStair" | "registerStair" | "registerSlab" | "registerWall" if value.child_by_field_name("object").is_none() => {
                                                     let args = value.child_by_field_name("arguments").ok_or(Error::MissingSyntaxNode)?;
-                                                    if let [id, base_block] = &*args.named_children(&mut args.walk()).collect_vec() {
+                                                    if let [id, base_block, ..] = &*args.named_children(&mut args.walk()).collect_vec() {
                                                         let id = match id.kind() {
                                                             "field_access" => match id.child_by_field_name("object").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)? {
                                                                 "BlockIds" | "BlockItemIds" => Cow::Owned(id.child_by_field_name("field").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)?.to_ascii_lowercase()),
@@ -610,7 +622,7 @@ async fn get_block_colors() -> Result<HashMap<String, BlockMapColor>, Error> {
                                                         block_colors.insert(id, color.clone());
                                                         defs.insert(decl.child_by_field_name("name").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)?.to_owned(), color);
                                                     } else {
-                                                        return Err(Error::ArgCount)
+                                                        return Err(Error::ArgCount("registerStair", args.named_children(&mut args.walk()).count()))
                                                     }
                                                 }
                                                 name => return Err(Error::NodeValue("Block method invocation", name.to_owned())),
@@ -661,6 +673,7 @@ async fn get_block_colors() -> Result<HashMap<String, BlockMapColor>, Error> {
                                                                 BlockMapColorResult::None => BlockMapColor::Single(MapColor::from_dye(dye_color)?),
                                                                 BlockMapColorResult::Normal(BlockMapColor::Bed { head, foot: MapColor::None }) => BlockMapColor::Bed { head, foot: MapColor::from_dye(dye_color)? },
                                                                 BlockMapColorResult::Normal(color) => color,
+                                                                BlockMapColorResult::Dye => BlockMapColor::Single(MapColor::from_dye(dye_color)?),
                                                                 BlockMapColorResult::Terracotta => BlockMapColor::Single(MapColor::from_terracotta(dye_color)?),
                                                                 BlockMapColorResult::Shulker => BlockMapColor::Single(if dye_color == "PURPLE" { MapColor::from_terracotta(dye_color)? } else { MapColor::from_dye(dye_color)? }),
                                                                 BlockMapColorResult::Candle => BlockMapColor::Single(if dye_color == "WHITE" { MapColor::Wool } else { MapColor::from_dye(dye_color)? }),
@@ -669,7 +682,57 @@ async fn get_block_colors() -> Result<HashMap<String, BlockMapColor>, Error> {
                                                             block_colors.insert(Cow::Owned(format!("{}_{id}", dye_color.to_ascii_lowercase())), color);
                                                         }
                                                     } else {
-                                                        return Err(Error::ArgCount)
+                                                        return Err(Error::ArgCount("registerBlocks", args.named_children(&mut args.walk()).count()))
+                                                    }
+                                                }
+                                                "zipMap" if value.child_by_field_name("object").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)? == "ColorCollection" => {
+                                                    let args = value.child_by_field_name("arguments").ok_or(Error::MissingSyntaxNode)?;
+                                                    if let [_, id, settings] = &*args.named_children(&mut args.walk()).collect_vec() {
+                                                        let id = match id.kind() {
+                                                            "field_access" => match id.child_by_field_name("object").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)? {
+                                                                "BlockIds" | "BlockItemIds" => Cow::Owned(id.child_by_field_name("field").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)?.to_ascii_lowercase()),
+                                                                name => return Err(Error::NodeValue("register ID", name.to_owned())),
+                                                            },
+                                                            "string_literal" => Cow::Borrowed(id.named_children(&mut id.walk()).find(|node| node.kind() == "string_fragment").ok_or(Error::MissingSyntaxNode)?.utf8_text(&blocks_source)?),
+                                                            kind => return Err(Error::NodeKind("ColorCollection", kind.to_owned())),
+                                                        };
+                                                        let settings = match settings.kind() {
+                                                            "lambda_expression" => settings.child_by_field_name("body").ok_or(Error::MissingSyntaxNode)?,
+                                                            kind => return Err(Error::NodeKind("WeatheringCopperBlocks.create settings", kind.to_owned())),
+                                                        };
+                                                        let color = map_color_from_settings(&blocks_source, &defs, &settings)?;
+                                                        for dye_color in [
+                                                            "WHITE",
+                                                            "ORANGE",
+                                                            "MAGENTA",
+                                                            "LIGHT_BLUE",
+                                                            "YELLOW",
+                                                            "LIME",
+                                                            "PINK",
+                                                            "GRAY",
+                                                            "LIGHT_GRAY",
+                                                            "CYAN",
+                                                            "PURPLE",
+                                                            "BLUE",
+                                                            "BROWN",
+                                                            "GREEN",
+                                                            "RED",
+                                                            "BLACK",
+                                                        ] {
+                                                            let color = match color.clone() {
+                                                                BlockMapColorResult::None => BlockMapColor::Single(MapColor::from_dye(dye_color)?),
+                                                                BlockMapColorResult::Normal(BlockMapColor::Bed { head, foot: MapColor::None }) => BlockMapColor::Bed { head, foot: MapColor::from_dye(dye_color)? },
+                                                                BlockMapColorResult::Normal(color) => color,
+                                                                BlockMapColorResult::Dye => BlockMapColor::Single(MapColor::from_dye(dye_color)?),
+                                                                BlockMapColorResult::Terracotta => BlockMapColor::Single(MapColor::from_terracotta(dye_color)?),
+                                                                BlockMapColorResult::Shulker => BlockMapColor::Single(if dye_color == "PURPLE" { MapColor::from_terracotta(dye_color)? } else { MapColor::from_dye(dye_color)? }),
+                                                                BlockMapColorResult::Candle => BlockMapColor::Single(if dye_color == "WHITE" { MapColor::Wool } else { MapColor::from_dye(dye_color)? }),
+                                                                BlockMapColorResult::Copper => return Err(Error::Copper("ColorCollection")),
+                                                            };
+                                                            block_colors.insert(Cow::Owned(format!("{}_{id}", dye_color.to_ascii_lowercase())), color);
+                                                        }
+                                                    } else {
+                                                        return Err(Error::ArgCount("zipMap", args.named_children(&mut args.walk()).count()))
                                                     }
                                                 }
                                                 name => return Err(Error::NodeValue("ColorCollection<Block> method invocation", name.to_owned())),
@@ -715,7 +778,7 @@ async fn get_block_colors() -> Result<HashMap<String, BlockMapColor>, Error> {
                                                             }
                                                         }
                                                     } else {
-                                                        return Err(Error::ArgCount)
+                                                        return Err(Error::ArgCount("WeatheringCopperCollection", args.named_children(&mut args.walk()).count()))
                                                     }
                                                 }
                                                 name => return Err(Error::NodeValue("WeatheringCopperBlocks method invocation", name.to_owned())),
@@ -742,22 +805,22 @@ async fn get_block_colors() -> Result<HashMap<String, BlockMapColor>, Error> {
 enum Error {
     #[error(transparent)] AsyncTempFile(#[from] async_tempfile::Error),
     #[error(transparent)] ChunkColumnDecode(#[from] mcanvil::ChunkColumnDecodeError),
-    #[error(transparent)] GitCheckout(#[from] gix::clone::checkout::main_worktree::Error),
-    #[error(transparent)] GitClone(#[from] gix::clone::Error),
-    #[error(transparent)] GitFetch(#[from] gix::clone::fetch::Error),
-    #[error(transparent)] GitValidateRefName(#[from] gix::validate::reference::name::Error),
+    #[error(transparent)] Git(#[from] gix::Error),
     #[error(transparent)] Image(#[from] image::ImageError),
-    #[error(transparent)] Io(#[from] std::io::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
+    #[error(transparent)] IoUnannotated(#[from] std::io::Error),
     #[error(transparent)] ParseInt(#[from] std::num::ParseIntError),
+    #[error(transparent)] Process(#[from] wheel::process::Error),
     #[error(transparent)] RegionDecode(#[from] RegionDecodeError),
     #[error(transparent)] TreeSitter(#[from] tree_sitter::LanguageError),
     #[error(transparent)] Utf8(#[from] std::str::Utf8Error),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error(transparent)] Zip(#[from] async_zip::error::ZipError),
-    #[error("unexpected number of Java method arguments")]
-    ArgCount,
+    #[error("unexpected number of Java method arguments at {0}, got {1}")]
+    ArgCount(&'static str, usize),
     #[error("unhandled copper color at {0}")]
     Copper(&'static str),
+    #[error("unhandled dye/terracotta/etc color at {0}")]
+    Dye(&'static str),
     #[error("expected exactly one element")]
     ExactlyOne(Vec<String>),
     #[error("incomplete Java syntax tree")]
@@ -768,8 +831,6 @@ enum Error {
     NodeValue(&'static str, String),
     #[error("unhandled non-single map color")]
     Single,
-    #[error("unhandled terracotta color at {0}")]
-    Terracotta(&'static str),
     #[error("reference to undefined block {1} at {0}")]
     Undefined(&'static str, String),
     #[error("unknown map color: {0}")]

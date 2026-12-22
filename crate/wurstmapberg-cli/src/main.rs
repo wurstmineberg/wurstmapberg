@@ -231,8 +231,8 @@ fn format_region_col_errors(sample_region_error: Option<&RegionDecodeError>, sam
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error(transparent)] Image(#[from] ImageError),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] Task(#[from] tokio::task::JoinError),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error("failed to get list of regions: {0}")]
     ListRegions(RegionDecodeError),
     #[error("a region that was listed has since been deleted")]
