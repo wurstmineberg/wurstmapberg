@@ -2942,8 +2942,8 @@ dependencies = [
 
 [[package]]
 name = "mcanvil"
-version = "0.3.6"
-source = "git+https://github.com/wurstmineberg/rust-anvil#3d2662eeb504373cb8d7bbf2e9b80ac3cb98adbd"
+version = "0.3.8"
+source = "git+https://github.com/wurstmineberg/rust-anvil#4f65b564d7b216e4b3b064bf4d64081c142694b1"
 dependencies = [
  "arrayref",
  "chrono",
