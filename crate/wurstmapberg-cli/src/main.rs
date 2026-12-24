@@ -256,7 +256,7 @@ impl wheel::CustomExit for Error {
                     }
                 }
                 if !col_errors.is_empty() {
-                    println!("failed to decode {} chunk columns{}:", col_errors.len(), if col_errors.len() == 1 { "" } else { "s" });
+                    println!("failed to decode {} chunk column{}:", col_errors.len(), if col_errors.len() == 1 { "" } else { "s" });
                     for ([x, z], e) in col_errors {
                         println!("in region {x}, {z}: {e} (debug info: {e:?})");
                     }
